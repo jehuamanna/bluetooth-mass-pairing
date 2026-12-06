@@ -58,6 +58,8 @@ pub struct AudioState {
     pub loopbacks: Vec<Loopback>,
     /// pipewire-pulse loopbacks from older versions of this app; removed on sight.
     pub legacy_modules: Vec<u64>,
+    /// Every running loopback host process (pid, sink), including ones whose stream is gone.
+    pub hosts: Vec<(u32, String)>,
 }
 
 impl AudioState {
@@ -163,6 +165,8 @@ pub fn snapshot() -> Result<AudioState, String> {
         });
     }
 
+    st.hosts = host_processes();
+
     st.default_sink = run("pactl", &["get-default-sink"])
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
@@ -254,6 +258,21 @@ pub fn spawn_loopback(sink: &str, label: &str, delay_ms: u32) -> Result<(), Stri
         .status()
         .map_err(|e| format!("starting loopback for {sink}: {e}"))
         .and_then(|s| if s.success() { Ok(()) } else { Err(format!("loopback for {sink} failed to start")) })
+}
+
+/// Loopback hosts are `pipewire -c <runtime_dir>/<sink>.conf`. A host whose device output was
+/// recreated (reconnect, profile change) keeps running with a dead stream, so list them by process.
+fn host_processes() -> Vec<(u32, String)> {
+    let prefix = format!("pipewire -c {}/", runtime_dir().display());
+    run("pgrep", &["-a", "-f", &format!("^{prefix}")])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let (pid, cmd) = l.split_once(' ')?;
+            let sink = cmd.strip_prefix(&prefix)?.strip_suffix(".conf")?;
+            Some((pid.parse().ok()?, sink.to_string()))
+        })
+        .collect()
 }
 
 pub fn kill_loopback(pid: u32) -> Result<(), String> {

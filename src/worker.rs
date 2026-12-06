@@ -529,6 +529,15 @@ impl Worker {
                     changed = true;
                 }
             }
+            // Hosts without a live stream (their device output was recreated) are leftovers.
+            for (pid, sink) in &self.audio.hosts {
+                let live = self.audio.loopbacks.iter().any(|l| l.pid == *pid);
+                let recently = self.spawned.get(sink).is_some_and(|t| t.elapsed() < SPAWN_GRACE);
+                if !live && !recently {
+                    log_err(audio::kill_loopback(*pid));
+                    changed = true;
+                }
+            }
             for (sink, m) in &self.config.members {
                 let recently = self.spawned.get(sink).is_some_and(|t| t.elapsed() < SPAWN_GRACE);
                 if !attached.contains(sink) && !recently && self.audio.sink(sink).is_some() {
@@ -538,8 +547,8 @@ impl Worker {
                 }
             }
         } else {
-            for lb in &self.audio.loopbacks {
-                log_err(audio::kill_loopback(lb.pid));
+            for (pid, _) in &self.audio.hosts {
+                log_err(audio::kill_loopback(*pid));
                 changed = true;
             }
             if let Some(m) = self.audio.null_module {
