@@ -14,14 +14,35 @@ speakers and play audio on all of them at once.
   reconnects (while the app is running).
 - **App routing**: move each playing app to any output, or to the combined output.
 
-## Run
+## Install
 
 ```bash
-cargo run --release
+./install.sh
 ```
 
-Requires `pactl` (pipewire-pulse) and `bluetoothctl` on `PATH`. `--tab combined|routing` opens
-a specific tab.
+This builds the app and installs it for your user only, with no root needed:
+
+- the binary at `~/.local/bin/bt-audio-hub`
+- a desktop entry, so **BT Audio Hub** shows in your app launcher with a
+  "Play on all connected headsets" action
+- an icon
+
+Remove it with `./install.sh --uninstall`. That also stops the combined output if it's running.
+
+Requires Rust to build, plus `pactl` (pipewire-pulse), `bluetoothctl`, `pipewire` and `setsid` at
+runtime. On Arch: `sudo pacman -S pipewire pipewire-pulse libpulse bluez bluez-utils`.
+
+## Run
+
+Launch **BT Audio Hub** from your launcher, or:
+
+```bash
+bt-audio-hub                # open the app
+bt-audio-hub --play-all     # also start playing on every connected headset right away
+bt-audio-hub --tab combined # open on a specific tab (devices | combined | routing)
+```
+
+`--play-all` works well bound to a key.
 
 ## How it works
 

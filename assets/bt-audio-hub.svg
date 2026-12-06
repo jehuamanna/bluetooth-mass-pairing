@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="#1f6f4a"/>
+  <!-- headset band -->
+  <path d="M30 70 V60 a34 34 0 0 1 68 0 V70" fill="none" stroke="#ffffff" stroke-width="8" stroke-linecap="round"/>
+  <!-- ear cups -->
+  <rect x="22" y="66" width="20" height="32" rx="8" fill="#ffffff"/>
+  <rect x="86" y="66" width="20" height="32" rx="8" fill="#ffffff"/>
+  <!-- bluetooth rune -->
+  <path d="M56 58 L72 72 L64 79 V49 L72 56 L56 70" fill="none" stroke="#9fe3c0" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

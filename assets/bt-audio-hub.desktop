@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=BT Audio Hub
+GenericName=Multi-headset Audio
+Comment=Play audio on several Bluetooth headsets at once
+Exec=bt-audio-hub
+Icon=bt-audio-hub
+Terminal=false
+Categories=AudioVideo;Audio;Mixer;
+Keywords=bluetooth;headset;headphones;audio;combine;pipewire;speaker;
+StartupNotify=true
+StartupWMClass=bt-audio-hub
+Actions=play-all;
+
+[Desktop Action play-all]
+Name=Play on all connected headsets
+Exec=bt-audio-hub --play-all
