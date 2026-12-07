@@ -21,7 +21,11 @@ const COMBINED_DESC: &str = "Combined Output (BT Audio Hub)";
 const OUT_PREFIX: &str = "bthub-out.";
 const OUR_PREFIX: &str = "bthub-";
 /// Bump when the loopback config changes, so running loopbacks get replaced.
-const CONF_VERSION: &str = "2";
+const CONF_VERSION: &str = "3";
+/// Fixed buffer every loopback keeps between the combined clock and the device clock, on top of
+/// the user's per-device delay. With 0 ms the buffer runs dry as the clocks drift and the loopback
+/// inserts ~11 ms of silence about once a minute. Same for every device, so sync is unchanged.
+const BASE_BUFFER_MS: u32 = 100;
 /// Both loopback halves use the same chunk size. If the combined graph and a device graph run
 /// different quanta (e.g. 256 vs 1024), the loopback drops/repeats chunks: choppy, noisy audio.
 const QUANTUM: &str = "1024/48000";
@@ -207,7 +211,7 @@ fn runtime_dir() -> PathBuf {
 
 fn loopback_conf(sink: &str, label: &str, delay_ms: u32) -> String {
     let label = label.replace('"', "'");
-    let delay = f64::from(delay_ms) / 1000.0;
+    let delay = f64::from(BASE_BUFFER_MS + delay_ms) / 1000.0;
     format!(
         r#"context.properties = {{ log.level = 0 }}
 context.spa-libs = {{
