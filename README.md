@@ -64,6 +64,14 @@ Settings live in `~/.config/bt-audio-hub/config.json`. The app rebuilds its stat
 so restarting it never duplicates loopbacks. The combined output keeps running after you close the
 app; turn it off in the app to remove it.
 
+## More than ~3 headsets: add a second adapter
+
+One Bluetooth adapter shares its radio time between every headset on it. With 4–5 headsets,
+especially with LDAC, packets arrive late and you hear cut-outs. Plug in a USB Bluetooth adapter
+and use **Move to hciN** on the heaviest headsets. The app unpairs the headset from its current
+adapter, you put the headset in pairing mode, and the app pairs and connects it through the new
+adapter. The top bar shows how many audio headsets each adapter carries.
+
 ## Syncing tips
 
 Start every device at 80 ms. Play something with clear beats and raise the delay on whichever
