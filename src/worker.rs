@@ -227,9 +227,19 @@ impl Worker {
     }
 
     fn publish(&self) {
+        // Dual-mode headsets (e.g. Rockerz 301) can show "Connected: no" on their audio address
+        // while BlueZ lists only their LE address as connected. If PipeWire has an output for
+        // the address, it is connected.
+        let mut devices = self.devices.clone();
+        for d in &mut devices {
+            if !d.connected && self.audio.sinks.iter().any(|s| s.bt_mac.as_deref() == Some(d.mac.as_str())) {
+                d.connected = true;
+                d.is_audio = true;
+            }
+        }
         let snap = Snapshot {
             adapter: self.adapter.clone(),
-            devices: self.devices.clone(),
+            devices,
             audio: self.audio.clone(),
             config: self.config.clone(),
             scanning: self.shared.scanning.load(Ordering::Relaxed),

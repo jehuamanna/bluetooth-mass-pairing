@@ -20,6 +20,11 @@ const COMBINED_DESC: &str = "Combined Output (BT Audio Hub)";
 /// Node-name prefixes of our loopback halves.
 const OUT_PREFIX: &str = "bthub-out.";
 const OUR_PREFIX: &str = "bthub-";
+/// Bump when the loopback config changes, so running loopbacks get replaced.
+const CONF_VERSION: &str = "2";
+/// Both loopback halves use the same chunk size. If the combined graph and a device graph run
+/// different quanta (e.g. 256 vs 1024), the loopback drops/repeats chunks: choppy, noisy audio.
+const QUANTUM: &str = "1024/48000";
 
 #[derive(Clone, Debug)]
 pub struct Sink {
@@ -145,7 +150,10 @@ pub fn snapshot() -> Result<AudioState, String> {
                 st.loopbacks.push(Loopback {
                     pid,
                     sink: sink.to_string(),
-                    delay_ms: prop(&i, "bthub.delay-ms").and_then(|d| d.parse().ok()),
+                    // Treat outdated loopbacks as "wrong delay" so they get replaced.
+                    delay_ms: (prop(&i, "bthub.version") == Some(CONF_VERSION))
+                        .then(|| prop(&i, "bthub.delay-ms").and_then(|d| d.parse().ok()))
+                        .flatten(),
                 });
             }
             continue;
@@ -219,6 +227,7 @@ context.modules = [
                 stream.capture.sink = true
                 node.passive = true
                 node.dont-reconnect = true
+                node.latency = "{QUANTUM}"
                 # All capture halves follow the combined sink's clock...
                 node.group = "bthub-in"
                 node.link-group = "bthub-in"
@@ -229,6 +238,8 @@ context.modules = [
                 node.dont-reconnect = true
                 node.dont-move = true
                 bthub.delay-ms = "{delay_ms}"
+                bthub.version = "{CONF_VERSION}"
+                node.latency = "{QUANTUM}"
                 # ...while each playback half joins its own device's graph, so the device drives.
                 node.group = "{OUT_PREFIX}{sink}"
                 node.link-group = "{OUT_PREFIX}{sink}"
