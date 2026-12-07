@@ -2,7 +2,7 @@
 //! configuration and keeps PipeWire in sync with it (re-attaching devices that reconnect).
 
 use crate::audio::{self, AudioState, COMBINED_SINK};
-use crate::bt::{self, Adapter, BtAction, BtDevice, DevInfo};
+use crate::bt::{self, Adapter, BtAction, BtDevice};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -66,11 +66,13 @@ impl Config {
 
 pub enum Cmd {
     Refresh,
+    /// Action on a device, addressed by its D-Bus path.
     Bt(BtAction, String),
     ConnectAllPaired,
     DisconnectAll,
     Scan,
-    SetPower(bool),
+    /// Adapter path, on/off.
+    SetPower(String, bool),
     SetCombined(bool),
     /// Add every connected Bluetooth output, enable the combined output and move apps onto it.
     PlayOnAllConnected,
@@ -88,12 +90,12 @@ pub enum Cmd {
 
 #[derive(Clone, Default)]
 pub struct Snapshot {
-    pub adapter: Option<Adapter>,
+    pub adapters: Vec<Adapter>,
     pub devices: Vec<BtDevice>,
     pub audio: AudioState,
     pub config: Config,
     pub scanning: bool,
-    /// MACs with a Bluetooth operation in flight.
+    /// Device paths with a Bluetooth operation in flight.
     pub busy: HashSet<String>,
 }
 
@@ -140,9 +142,8 @@ pub fn spawn(ctx: eframe::egui::Context, tx: Sender<Msg>, self_tx: Sender<Cmd>, 
 struct Worker {
     shared: Arc<Shared>,
     config: Config,
-    adapter: Option<Adapter>,
+    adapters: Vec<Adapter>,
     devices: Vec<BtDevice>,
-    bt_cache: HashMap<String, DevInfo>,
     audio: AudioState,
     last_full: Instant,
     /// When we last started a loopback per sink; its node takes a moment to appear.
@@ -175,9 +176,8 @@ impl Worker {
         Self {
             shared,
             config,
-            adapter: None,
+            adapters: Vec::new(),
             devices: Vec::new(),
-            bt_cache: HashMap::new(),
             audio,
             last_full: Instant::now() - FULL_REFRESH,
             spawned: HashMap::new(),
@@ -212,9 +212,11 @@ impl Worker {
 
     fn refresh_bt(&mut self) {
         self.last_full = Instant::now();
-        self.adapter = bt::adapter();
-        match bt::list(&mut self.bt_cache) {
-            Ok(d) => self.devices = d,
+        match bt::list() {
+            Ok((a, d)) => {
+                self.adapters = a;
+                self.devices = d;
+            }
             Err(e) => self.shared.log(e, true),
         }
     }
@@ -232,13 +234,13 @@ impl Worker {
         // the address, it is connected.
         let mut devices = self.devices.clone();
         for d in &mut devices {
-            if !d.connected && self.audio.sinks.iter().any(|s| s.bt_mac.as_deref() == Some(d.mac.as_str())) {
+            if !d.connected && self.audio.sinks.iter().any(|s| s.bt_path.as_deref() == Some(d.path.as_str())) {
                 d.connected = true;
                 d.is_audio = true;
             }
         }
         let snap = Snapshot {
-            adapter: self.adapter.clone(),
+            adapters: self.adapters.clone(),
             devices,
             audio: self.audio.clone(),
             config: self.config.clone(),
@@ -272,21 +274,24 @@ impl Worker {
         self.publish();
     }
 
-    fn name_of(&self, mac: &str) -> String {
+    fn name_of(&self, path: &str) -> String {
         self.devices
             .iter()
-            .find(|d| d.mac == mac)
-            .map_or(mac.to_string(), |d| d.name.clone())
+            .find(|d| d.path == path)
+            .map_or(path.to_string(), |d| d.name.clone())
     }
 
     fn handle(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::Refresh => self.last_full = Instant::now() - FULL_REFRESH,
 
-            Cmd::Bt(action, mac) => {
-                let what = format!("{} {}", action.label(), self.name_of(&mac));
-                let m = mac.clone();
-                self.bt_job(vec![mac], move |s| s.report(&what, bt::perform(action, &m)));
+            Cmd::Bt(action, path) => {
+                let what = format!("{} {}", action.label(), self.name_of(&path));
+                let p = path.clone();
+                self.bt_job(vec![path], move |s| {
+                    let log = |m: String| s.log(m, false);
+                    s.report(&what, bt::perform(&action, &p, &log));
+                });
             }
 
             Cmd::ConnectAllPaired => {
@@ -294,7 +299,7 @@ impl Worker {
                     .devices
                     .iter()
                     .filter(|d| d.paired && d.is_audio && !d.connected)
-                    .map(|d| (d.mac.clone(), d.name.clone()))
+                    .map(|d| (d.path.clone(), d.name.clone()))
                     .collect();
                 if targets.is_empty() {
                     self.shared.log("No disconnected paired audio devices", false);
@@ -304,7 +309,7 @@ impl Worker {
                 // Sequential: parallel connects on a single adapter tend to fail.
                 self.bt_job(macs, move |s| {
                     for (mac, name) in targets {
-                        s.report(&format!("connect {name}"), bt::perform(BtAction::Connect, &mac));
+                        s.report(&format!("connect {name}"), bt::perform(&BtAction::Connect, &mac, &|_| {}));
                     }
                 });
             }
@@ -314,12 +319,12 @@ impl Worker {
                     .devices
                     .iter()
                     .filter(|d| d.connected && d.is_audio)
-                    .map(|d| (d.mac.clone(), d.name.clone()))
+                    .map(|d| (d.path.clone(), d.name.clone()))
                     .collect();
                 let macs = targets.iter().map(|(m, _)| m.clone()).collect();
                 self.bt_job(macs, move |s| {
                     for (mac, name) in targets {
-                        s.report(&format!("disconnect {name}"), bt::perform(BtAction::Disconnect, &mac));
+                        s.report(&format!("disconnect {name}"), bt::perform(&BtAction::Disconnect, &mac, &|_| {}));
                     }
                 });
             }
@@ -329,18 +334,26 @@ impl Worker {
                     return;
                 }
                 let shared = self.shared.clone();
+                let addrs: Vec<String> =
+                    self.adapters.iter().filter(|a| a.powered).map(|a| a.address.clone()).collect();
                 std::thread::spawn(move || {
-                    shared.log("Scanning for 20 s… put your devices in pairing mode", false);
-                    if let Err(e) = bt::scan(20) {
-                        shared.log(e, true);
+                    shared.log("Scanning for 20 s on all adapters… put your devices in pairing mode", false);
+                    let scans: Vec<_> = addrs
+                        .into_iter()
+                        .map(|a| std::thread::spawn(move || bt::scan(&a, 20)))
+                        .collect();
+                    for h in scans {
+                        if let Ok(Err(e)) = h.join() {
+                            shared.log(e, true);
+                        }
                     }
                     shared.scanning.store(false, Ordering::Relaxed);
                     let _ = shared.self_tx.send(Cmd::Refresh);
                 });
             }
 
-            Cmd::SetPower(on) => {
-                let r = bt::set_power(on);
+            Cmd::SetPower(adapter, on) => {
+                let r = bt::set_power(&adapter, on);
                 self.shared.report(if on { "power on" } else { "power off" }, r);
                 self.last_full = Instant::now() - FULL_REFRESH;
             }
@@ -372,13 +385,13 @@ impl Worker {
                 self.save();
             }
 
-            Cmd::FixAudio(mac) => {
-                let what = format!("fix audio {}", self.name_of(&mac));
-                let m = mac.clone();
-                self.bt_job(vec![mac], move |s| {
-                    let _ = bt::perform(BtAction::Disconnect, &m);
+            Cmd::FixAudio(path) => {
+                let what = format!("fix audio {}", self.name_of(&path));
+                let m = path.clone();
+                self.bt_job(vec![path], move |s| {
+                    let _ = bt::perform(&BtAction::Disconnect, &m, &|_| {});
                     std::thread::sleep(Duration::from_secs(2));
-                    s.report(&what, bt::perform(BtAction::Connect, &m));
+                    s.report(&what, bt::perform(&BtAction::Connect, &m, &|_| {}));
                 });
             }
 

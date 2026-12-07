@@ -30,6 +30,8 @@ pub struct HubApp {
     tab: Tab,
     show_all_bt: bool,
     confirm_remove: Option<String>,
+    /// (device path, target adapter path) awaiting confirmation.
+    confirm_move: Option<(String, String)>,
     /// Locally edited slider values (volume / latency) keyed by "vol:<sink>" or "lat:<sink>".
     edits: HashMap<String, (f32, Instant)>,
 }
@@ -57,6 +59,7 @@ impl HubApp {
             },
             show_all_bt: false,
             confirm_remove: None,
+            confirm_move: None,
             edits: HashMap::new(),
         }
     }
@@ -126,16 +129,22 @@ impl HubApp {
             ui.checkbox(&mut self.show_all_bt, "Show non-audio devices");
         });
 
-        let connected_audio = snap.devices.iter().filter(|d| d.connected && d.is_audio).count();
-        if connected_audio >= BT_AUDIO_WARN {
-            ui.add_space(4.0);
-            egui::Frame::group(ui.style()).fill(ui.visuals().faint_bg_color).show(ui, |ui| {
-                ui.label(RichText::new(format!(
-                    "⚠ {connected_audio} Bluetooth audio devices share one adapter. Expect dropouts or stutter. \
-                     Keep the devices close to the adapter, prefer lower-bitrate codecs (SBC/AAC), \
-                     or add a second USB Bluetooth adapter."
-                )).color(AMBER));
-            });
+        for a in &snap.adapters {
+            let on_adapter = snap.devices.iter().filter(|d| d.adapter == a.path && d.connected && d.is_audio).count();
+            if on_adapter >= BT_AUDIO_WARN {
+                ui.add_space(4.0);
+                let advice = if snap.adapters.len() > 1 {
+                    "Use “Move to …” to put some headsets on another adapter."
+                } else {
+                    "Prefer lower-bitrate codecs (SBC/AAC), or add a second USB Bluetooth adapter."
+                };
+                egui::Frame::group(ui.style()).fill(ui.visuals().faint_bg_color).show(ui, |ui| {
+                    ui.label(RichText::new(format!(
+                        "⚠ {on_adapter} Bluetooth audio devices share adapter {}. Expect dropouts or stutter. {advice}",
+                        a.id()
+                    )).color(AMBER));
+                });
+            }
         }
         ui.add_space(6.0);
 
@@ -146,8 +155,10 @@ impl HubApp {
         }
 
         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-            egui::Grid::new("devices").striped(true).num_columns(4).spacing([16.0, 8.0]).show(ui, |ui| {
+            let multi = snap.adapters.len() > 1;
+            egui::Grid::new("devices").striped(true).num_columns(5).spacing([16.0, 8.0]).show(ui, |ui| {
                 ui.strong("Device");
+                ui.strong("Adapter");
                 ui.strong("Status");
                 ui.strong("Battery");
                 ui.strong("Actions");
@@ -159,11 +170,13 @@ impl HubApp {
                         ui.add(egui::Label::new(RichText::new(&d.name).strong()).extend());
                         ui.label(RichText::new(&d.mac).small().weak());
                     });
+                    let adapter_id = d.adapter.rsplit('/').next().unwrap_or("");
+                    ui.label(adapter_id);
 
                     // Link up but no PipeWire output: the audio profile (A2DP) never connected.
                     let no_audio = d.connected
                         && d.is_audio
-                        && !snap.audio.sinks.iter().any(|s| s.bt_mac.as_deref() == Some(d.mac.as_str()));
+                        && !snap.audio.sinks.iter().any(|s| s.bt_path.as_deref() == Some(d.path.as_str()));
                     let (status, color) = if no_audio {
                         ("Connected, no audio", AMBER)
                     } else if d.connected {
@@ -192,12 +205,12 @@ impl HubApp {
                     };
 
                     ui.horizontal(|ui| {
-                        if snap.busy.contains(&d.mac) {
+                        if snap.busy.contains(&d.path) {
                             ui.spinner();
                             ui.label("working…");
                             return;
                         }
-                        let mac = d.mac.clone();
+                        let mac = d.path.clone();
                         if no_audio && ui.button(RichText::new("Fix audio").color(AMBER)).on_hover_text("Disconnect and reconnect").clicked() {
                             self.send(Cmd::FixAudio(mac.clone()));
                         }
@@ -216,6 +229,29 @@ impl HubApp {
                             let (label, action) = if d.trusted { ("Untrust", BtAction::Untrust) } else { ("Trust", BtAction::Trust) };
                             if ui.button(label).on_hover_text("Trusted devices may reconnect automatically").clicked() {
                                 self.send(Cmd::Bt(action, mac.clone()));
+                            }
+                        }
+                        if multi && d.paired && d.is_audio {
+                            for a in snap.adapters.iter().filter(|a| a.path != d.adapter && a.powered) {
+                                let key = (mac.clone(), a.path.clone());
+                                if self.confirm_move.as_ref() == Some(&key) {
+                                    if ui.button(RichText::new(format!("Confirm move to {}", a.id())).color(AMBER)).clicked() {
+                                        self.send(Cmd::Bt(BtAction::MoveTo(a.path.clone()), mac.clone()));
+                                        self.confirm_move = None;
+                                    }
+                                    if ui.button("Cancel").clicked() {
+                                        self.confirm_move = None;
+                                    }
+                                } else if ui
+                                    .button(format!("Move to {}", a.id()))
+                                    .on_hover_text(format!(
+                                        "Unpair from {adapter_id} and pair through {} ({}). You'll need to put the headset in pairing mode.",
+                                        a.id(), a.address
+                                    ))
+                                    .clicked()
+                                {
+                                    self.confirm_move = Some(key);
+                                }
                             }
                         }
                         if self.confirm_remove.as_deref() == Some(mac.as_str()) {
@@ -442,19 +478,22 @@ impl eframe::App for HubApp {
             ui.horizontal(|ui| {
                 ui.heading("BT Audio Hub");
                 ui.separator();
-                match &self.snap.adapter {
-                    Some(a) => {
-                        ui.label(format!("Adapter {} ({})", a.name, a.address));
-                        let mut powered = a.powered;
-                        if ui.checkbox(&mut powered, "Powered").changed() {
-                            self.send(Cmd::SetPower(powered));
-                        }
-                    }
-                    None if self.has_snapshot => {
+                if self.snap.adapters.is_empty() {
+                    if self.has_snapshot {
                         ui.label(RichText::new("No Bluetooth adapter found").color(RED));
-                    }
-                    None => {
+                    } else {
                         ui.spinner();
+                    }
+                }
+                for a in self.snap.adapters.clone() {
+                    let n = self.snap.devices.iter().filter(|d| d.adapter == a.path && d.connected && d.is_audio).count();
+                    let mut powered = a.powered;
+                    if ui
+                        .checkbox(&mut powered, format!("{} · {n} audio", a.id()))
+                        .on_hover_text(format!("{} ({}). Untick to power off.", a.name, a.address))
+                        .changed()
+                    {
+                        self.send(Cmd::SetPower(a.path.clone(), powered));
                     }
                 }
             });

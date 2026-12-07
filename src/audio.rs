@@ -34,6 +34,8 @@ pub struct Sink {
     pub volume: u32,
     pub mute: bool,
     pub bt_mac: Option<String>,
+    /// BlueZ device path (`/org/bluez/hciN/dev_..`), which also says which adapter it is on.
+    pub bt_path: Option<String>,
     pub state: String,
 }
 
@@ -124,6 +126,7 @@ pub fn snapshot() -> Result<AudioState, String> {
             volume: volume_percent(&s),
             mute: s["mute"].as_bool().unwrap_or(false),
             bt_mac: prop(&s, "api.bluez5.address").map(str::to_string),
+            bt_path: prop(&s, "api.bluez5.path").map(str::to_string),
             state: s["state"].as_str().unwrap_or("").to_string(),
         });
     }
